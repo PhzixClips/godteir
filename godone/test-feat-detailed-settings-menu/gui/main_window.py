@@ -15,6 +15,7 @@ from typing import Optional
 from config import WINDOW_GEOMETRY, COLORS, UI_FONT_FAMILY, UI_FONT_SIZES
 from gui.theme import apply_theme
 from gui.settings_window import SettingsWindow
+from data.settings_manager import settings_manager
 
 # Core modules
 from search.search_engine import SearchEngine
@@ -274,7 +275,7 @@ class MainWindow:
     def _create_tab_system(self):
         self.tree_container = tk.Frame(self.root, bg=COLORS.get('bg_primary', '#16181d'))
         self.tree_container.pack(fill='both', expand=True, padx=8, pady=8)
-        self.tab_manager = TabManager(self.root, self.tree_container)
+        self.tab_manager = TabManager(self.root, self.tree_container, self.winners_manager, self._load_winners_to_tab)
 
     # -----------------------------
     # Bottom action buttons
@@ -338,25 +339,39 @@ class MainWindow:
     def _initialize_winners_tab(self):
         try:
             winners_tab_id = self.tab_manager.create_winners_tab()
-            self._load_winners_to_tab()
-            winner_count = self.winners_manager.get_winner_count()
-            self.winners_counter_label.config(text=f'Winners: {winner_count}')
-            self.tab_manager.update_tab_status(
-                winners_tab_id,
-                f"{winner_count} saved",
-                'complete' if winner_count > 0 else 'idle'
-            )
+
+            last_filter = settings_manager.get('last_winners_folder_filter', 'All')
+            if self.tab_manager.winners_folder_filter:
+                self.tab_manager.winners_folder_filter.set(last_filter)
+
+            self._load_winners_to_tab(last_filter)
         except Exception as e:
             self.logger.error(f"Error initializing winners tab: {e}")
 
-    def _load_winners_to_tab(self):
+    def _load_winners_to_tab(self, folder_filter: Optional[str] = None):
         try:
             winners_tab = self.tab_manager.get_winners_tab()
             if not winners_tab:
                 return
             self.tab_manager.clear_tab_results(winners_tab.tab_id)
-            for winner in self.winners_manager.winners:
+
+            if folder_filter and folder_filter != "All":
+                winners_to_load = self.winners_manager.get_winners_by_folder(folder_filter)
+            else:
+                winners_to_load = self.winners_manager.winners
+
+            for winner in winners_to_load:
                 self.tab_manager.add_winner_to_tab(winner.to_dict())
+
+            winner_count = len(winners_to_load)
+            total_winners = self.winners_manager.get_winner_count()
+
+            self.winners_counter_label.config(text=f'Winners: {total_winners}')
+            self.tab_manager.update_tab_status(
+                winners_tab.tab_id,
+                f"{winner_count} shown",
+                'complete' if winner_count > 0 else 'idle'
+            )
         except Exception as e:
             self.logger.error(f"Error loading winners to tab: {e}")
 

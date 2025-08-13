@@ -9,6 +9,7 @@ from typing import Dict, Optional, List
 from dataclasses import dataclass
 from config import COLORS
 from gui.components import Tooltip, bind_tooltip, sort_treeview_column
+from data.settings_manager import settings_manager
 
 
 @dataclass
@@ -160,14 +161,18 @@ def _age_to_seconds(txt: str) -> int:
 class TabManager:
     """Manages multiple search tabs"""
 
-    def __init__(self, parent: tk.Widget, tree_container: tk.Widget):
+    def __init__(self, parent: tk.Widget, tree_container: tk.Widget, winners_manager, on_filter_change):
         self.parent = parent
         self.tree_container = tree_container
+        self.winners_manager = winners_manager
+        self.on_filter_change = on_filter_change
         self.tabs: Dict[str, TabData] = {}
         self.active_tab_id: Optional[str] = None
         self.tab_counter = 0
         self.tooltip = Tooltip()
         self.winners_tab_id: Optional[str] = None
+        self.winners_folder_filter: Optional[ttk.Combobox] = None
+        self.winners_filter_frame: Optional[tk.Frame] = None
 
         self._create_tab_container()
 
@@ -251,8 +256,18 @@ class TabManager:
         )
         status_label.pack(side='left')
 
+        self.winners_filter_frame = tk.Frame(self.tree_container, bg=COLORS.get('bg_secondary'))
+        tk.Label(self.winners_filter_frame, text="Filter by Folder:", bg=COLORS.get('bg_secondary'), fg=COLORS.get('fg_primary')).pack(side='left', padx=(10, 5), pady=5)
+
+        folders = ["All"] + self.winners_manager.get_all_folders()
+        self.winners_folder_filter = ttk.Combobox(self.winners_filter_frame, values=folders, state="readonly", width=20)
+        self.winners_folder_filter.set("All")
+        self.winners_folder_filter.pack(side='left', pady=5)
+        self.winners_folder_filter.bind("<<ComboboxSelected>>", self._on_folder_filter_selected)
+
         close_button = None
         tree = self._create_winners_treeview()
+        tree.bind('<Double-1>', self._on_winner_double_click)
         self._bind_winners_tab_events(tab_frame, tab_label, status_label, tab_id)
 
         tab_data = TabData(
@@ -355,14 +370,14 @@ class TabManager:
         return tree
 
     def _create_winners_treeview(self) -> ttk.Treeview:
-        columns = ('Title', 'Score', 'Views', 'Likes', 'L/V Ratio', 'VPH', 'Duration', 'Date Saved', 'Folder', 'video_id')
-        display_columns = ('Title', 'Score', 'Views', 'Likes', 'L/V Ratio', 'VPH', 'Duration', 'Date Saved', 'Folder')
+        columns = ('Title', 'Score', 'Views', 'Likes', 'L/V Ratio', 'VPH', 'Duration', 'Date Saved', 'Folder', 'Notes', 'video_id')
+        display_columns = ('Title', 'Score', 'Views', 'Likes', 'L/V Ratio', 'VPH', 'Duration', 'Date Saved', 'Folder', 'Notes')
 
         tree = ttk.Treeview(self.parent, columns=columns, show='headings', displaycolumns=display_columns)
 
         column_widths = {
             'Title': 250, 'Score': 70, 'Views': 70, 'Likes': 70,
-            'L/V Ratio': 70, 'VPH': 70, 'Duration': 70, 'Date Saved': 120, 'Folder': 80
+            'L/V Ratio': 70, 'VPH': 70, 'Duration': 70, 'Date Saved': 120, 'Folder': 80, 'Notes': 150
         }
 
         sort_states = {}
@@ -395,6 +410,53 @@ class TabManager:
 
         tree.column('video_id', width=0, stretch=False)
         return tree
+
+    def _on_winner_double_click(self, event):
+        """Handle double-click on a winner item to edit notes."""
+        if not self.winners_tab_id or self.active_tab_id != self.winners_tab_id:
+            return
+
+        tree = self.tabs[self.winners_tab_id].tree
+        region = tree.identify("region", event.x, event.y)
+        if region != "cell":
+            return
+
+        column_id = tree.identify_column(event.x)
+        column_name = tree.heading(column_id, "text")
+
+        if column_name != 'Notes':
+            return
+
+        item_id = tree.identify_row(event.y)
+        if not item_id:
+            return
+
+        video_id = tree.set(item_id, 'video_id')
+        current_notes = tree.set(item_id, 'Notes')
+
+        new_notes = simpledialog.askstring(
+            "Edit Notes",
+            "Enter notes for this winner:",
+            initialvalue=current_notes,
+            parent=self.parent
+        )
+
+        if new_notes is not None and new_notes != current_notes:
+            if self.winners_manager.update_winner_notes(video_id, new_notes):
+                tree.set(item_id, 'Notes', new_notes)
+                for result in self.tabs[self.winners_tab_id].results:
+                    if result.get('video_id') == video_id:
+                        result['notes'] = new_notes
+                        break
+            else:
+                messagebox.showerror("Error", "Failed to update notes.", parent=self.parent)
+
+    def _on_folder_filter_selected(self, event):
+        """Handle folder filter selection change."""
+        selected_folder = self.winners_folder_filter.get()
+        settings_manager.set('last_winners_folder_filter', selected_folder)
+        if self.on_filter_change:
+            self.on_filter_change(selected_folder)
 
     def _bind_tab_events(self, tab_frame: tk.Frame, tab_label: tk.Label,
                          status_label: tk.Label, close_button: tk.Button, tab_id: str):
@@ -482,8 +544,16 @@ class TabManager:
     def switch_to_tab(self, tab_id: str):
         if tab_id not in self.tabs:
             return
+
+        # Forget all widgets from the container first
+        for t_id, tab_data in self.tabs.items():
+            if tab_data.is_winners_tab:
+                if self.winners_filter_frame:
+                    self.winners_filter_frame.pack_forget()
+            tab_data.tree.pack_forget()
+
+        # De-activate all tabs visually
         for _, tab_data in self.tabs.items():
-            tab_data.tree.place_forget()
             if tab_data.is_winners_tab:
                 tab_data.frame.config(bg='#FFD700', relief='solid')
                 tab_data.label.config(bg='#FFD700', fg='#000000')
@@ -496,8 +566,16 @@ class TabManager:
                     tab_data.close_button.config(bg=COLORS['bg_tertiary'])
 
         active_tab = self.tabs[tab_id]
-        active_tab.tree.place(in_=self.tree_container, x=0, y=0, relwidth=1, relheight=1)
 
+        # Activate the new tab's content
+        if active_tab.is_winners_tab:
+            if self.winners_filter_frame:
+                self.winners_filter_frame.pack(side='top', fill='x', pady=(5,0))
+            active_tab.tree.pack(side='top', fill='both', expand=True, padx=5, pady=5)
+        else:
+            active_tab.tree.pack(fill='both', expand=True, padx=5, pady=5)
+
+        # Activate the selected tab visually
         if active_tab.is_winners_tab:
             active_tab.frame.config(bg='#FFB000', relief='raised')
             active_tab.label.config(bg='#FFB000', fg='#000000', font=('Segoe UI', 9, 'bold'))
@@ -600,6 +678,7 @@ class TabManager:
             winner_data.get('duration', '00:00'),
             winner_data.get('date_saved', ''),
             winner_data.get('folder', 'Default'),
+            winner_data.get('notes', ''),
             winner_data.get('video_id', '')
         ))
 
